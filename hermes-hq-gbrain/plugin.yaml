@@ -3,8 +3,8 @@ version: "0.1.0-beta.1"
 manifest_version: 2
 kind: standalone
 label: "GBrain (Beta)"
-description: "Browse, search and recall from your local GBrain knowledge graph right inside Hermes HQ, and give your bots read-only (or opt-in read/write) access to your brain pages and facts. Runs locally through the gbrain CLI with no shell. Disclosure — Reads your local GBrain database when you browse or when a bot queries it; bot writes and automatic 1:1 recall are off until you turn them on. Nothing is sent anywhere except to the model your bot already uses."
-author: Hermes HQ
+description: "Browse, search and recall from your local GBrain knowledge graph right inside the Omni app, and give your bots read-only (or opt-in read/write) access to your brain pages and facts. Runs locally through the gbrain CLI with no shell. Disclosure — Reads your local GBrain database when you browse or when a bot queries it; bot writes and automatic 1:1 recall are off until you turn them on. Nothing is sent anywhere except to the model your bot already uses."
+author: Omni
 license: MIT
 requires_hermes: ">=0.22"
 tags: [beta, memory, gbrain, knowledge-graph, wiki, dashboard]

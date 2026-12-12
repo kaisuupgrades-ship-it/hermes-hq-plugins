@@ -4,7 +4,7 @@ manifest_version: 2
 kind: standalone
 label: "Proactivity (Beta)"
 description: "Proactivity lets your bot keep an eye on what you’ve left open (replies you owe, deadlines, trips) and tell you in its chat. It only reads; it never sends, books or changes anything for you. It reads this bot’s 1:1 chats, its connected apps (calendar, mail, Slack, Notion) and, on your main bot, your chats with your other bots and their unanswered reports — read-only. It can optionally run read-only command-line tools. What it reads goes only to the model your bot already uses."
-author: Hermes HQ
+author: Omni
 license: MIT
 requires_hermes: ">=0.22"
 tags: [beta, proactivity, open-loops, check-ins, dashboard]
@@ -40,7 +40,7 @@ config_schema:
     type: str
     default: "08:00"
     label: "Morning check-in time (HH:MM)"
-    description: "Local time for the morning check-in, on the clock Hermes is set to."
+    description: "Local time for the morning check-in, on the clock Omni Agent is set to."
   checkin_days:
     type: str
     default: "daily"
@@ -77,7 +77,7 @@ config_schema:
     type: int
     default: 1
     label: "Extra nudges a day"
-    description: "Beyond scheduled check-ins: messages it may post on its own between them (an urgent nudge, or a daytime heads-up), counted from local midnight on the Hermes clock. The night-before heads-up has its own allowance of one."
+    description: "Beyond scheduled check-ins: messages it may post on its own between them (an urgent nudge, or a daytime heads-up), counted from local midnight on the Omni Agent clock. The night-before heads-up has its own allowance of one."
   quiet_start:
     type: str
     default: "22:00"
@@ -93,7 +93,7 @@ config_schema:
     default: "chat"
     choices: ["chat", "ideas", "page"]
     label: "Where it tells you"
-    description: "chat = in this bot's chat (recommended). ideas = finds go to Tasks › Ideas in the Hermes HQ app. page = Only on the Proactivity page: nothing is posted in chat, not even check-ins. A place that is not there falls back to the next one."
+    description: "chat = in this bot's chat (recommended). ideas = finds go to Tasks › Ideas in the Omni app. page = Only on the Proactivity page: nothing is posted in chat, not even check-ins. A place that is not there falls back to the next one."
   scout_tools_enabled:
     type: bool
     default: true
@@ -124,7 +124,7 @@ config_schema:
     default: ""
     advanced: true
     label: "Paused until"
-    description: "Empty when it is not paused. Until this date and time (ISO, with offset) no check-in, heads-up or nudge is posted; it keeps track quietly. Pause Until Tomorrow in the app, or /proactivity pause, sets it to the next midnight on the Hermes clock."
+    description: "Empty when it is not paused. Until this date and time (ISO, with offset) no check-in, heads-up or nudge is posted; it keeps track quietly. Pause Until Tomorrow in the app, or /proactivity pause, sets it to the next midnight on the Omni Agent clock."
   morning_all_clear:
     type: bool
     default: true
