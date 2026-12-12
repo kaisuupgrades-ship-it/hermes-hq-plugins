@@ -1726,8 +1726,8 @@ html.dark [data-overlay-surface] main{--s3:rgba(235,235,245,.3);--sd:#ff453a;--s
 
 export const THEME = {
   name: 'hermes-hq',
-  label: 'Hermes HQ',
-  description: 'The Hermes HQ iPhone look: iOS colours, system blue, round shapes',
+  label: 'Omni',
+  description: 'The Omni iPhone look: iOS colours, system blue, round shapes',
   typography: { fontSans: SYSTEM_SANS, fontMono: SYSTEM_MONO },
   colors: LIGHT,
   darkColors: DARK,
@@ -1795,8 +1795,8 @@ const NOUS_MONO = '"JetBrains Mono", "Cascadia Code", "Cascadia Mono", "DejaVu S
 
 export const NOUS_HIGH_CONTRAST = {
   name: 'nous-high-contrast',
-  label: 'Nous High Contrast',
-  description: 'Nous with Hermes HQ’s High Contrast: clearer lines and text, your messages outlined in blue',
+  label: 'Omni High Contrast',
+  description: 'Omni’s High Contrast: clearer lines and text, your messages outlined in blue',
   typography: { fontSans: NOUS_SANS, fontMono: NOUS_MONO },
   colors: NOUS_LIGHT,
   darkColors: NOUS_DARK,
@@ -1859,8 +1859,8 @@ const keep = look => {
 
 export default {
   id: 'hermes-hq-theme',
-  name: 'Hermes HQ theme',
-  description: 'Adds the Hermes HQ themes: the iPhone app’s look, and Nous with its High Contrast option.',
+  name: 'Omni theme',
+  description: 'Adds the Omni themes: the iPhone app’s look, and its High Contrast option.',
   register(ctx) {
     const paint = themes => { for (const t of themes) ctx.register({ id: t.name, area: 'themes', title: t.label, data: t }) }
     const bundled = [THEME, NOUS_HIGH_CONTRAST]
