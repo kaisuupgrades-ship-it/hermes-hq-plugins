@@ -547,7 +547,7 @@ def test_direct_live_push_headers_and_answers():
     sender.send_live(device(environment="sandbox"), LIVE_TOKEN, {"aps": {"event": "update"}}, 5)
     call = sender.run.calls[0]
     assert call["url"] == f"https://api.sandbox.push.apple.com/3/device/{LIVE_TOKEN}"
-    assert call["headers"] == ["authorization: bearer jwt", "apns-topic: com.charlesmcdowell.dispatch.push-type.liveactivity",
+    assert call["headers"] == ["authorization: bearer jwt", "apns-topic: co.omniaiagency.hq.push-type.liveactivity",
                                "apns-push-type: liveactivity", "apns-priority: 5"]
     assert json.loads(call["body"]) == {"aps": {"event": "update"}}
     sender.send_live(device(), LIVE_TOKEN, {"aps": {"event": "end"}}, 10, expires=1_790_000_900)
@@ -563,7 +563,7 @@ def test_direct_live_push_headers_and_answers():
 def test_direct_alerts_unchanged():
     sender = direct("\n200")
     sender.send(device(seal=""), push.Push("turnDone", session="s1", profile="otto", text="hi"))
-    assert sender.run.calls[0]["headers"] == ["authorization: bearer jwt", "apns-topic: com.charlesmcdowell.dispatch",
+    assert sender.run.calls[0]["headers"] == ["authorization: bearer jwt", "apns-topic: co.omniaiagency.hq",
                                               "apns-push-type: alert", "apns-priority: 10", "apns-collapse-id: turnDone:s1"]
     with pytest.raises(push.Gone):
         direct('{"reason":"BadDeviceToken"}\n400').send(device(seal=""), push.Push("turnDone", session="s1"))
@@ -593,7 +593,7 @@ def test_relay_live_push(monkeypatch):
     url, kw = posted[0]
     assert url == "https://relay.example/v1/push" and kw["headers"]["authorization"] == "Bearer k"
     assert kw["json"] == {"token": LIVE_TOKEN, "environment": "production",
-                          "topic": "com.charlesmcdowell.dispatch.push-type.liveactivity", "pushType": "liveactivity",
+                          "topic": "co.omniaiagency.hq.push-type.liveactivity", "pushType": "liveactivity",
                           "priority": 10, "payload": {"aps": {"event": "end"}}}
     for reply in (Reply(410, {"error": "gone", "reason": "Unregistered"}), Reply(400, {"error": "x", "reason": "ExpiredToken"})):
         answers.append(reply)

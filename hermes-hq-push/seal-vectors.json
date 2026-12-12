@@ -9,7 +9,7 @@
    "outer": {
     "aps": {
      "alert": {
-      "title": "Hermes HQ",
+      "title": "Omni",
       "body": "New notification"
      },
      "mutable-content": 1,
@@ -47,7 +47,7 @@
    "outer": {
     "aps": {
      "alert": {
-      "title": "Hermes HQ",
+      "title": "Omni",
       "body": "New notification"
      },
      "mutable-content": 1,
@@ -89,7 +89,7 @@
    "outer": {
     "aps": {
      "alert": {
-      "title": "Hermes HQ",
+      "title": "Omni",
       "body": "New notification"
      },
      "mutable-content": 1,

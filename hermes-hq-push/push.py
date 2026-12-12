@@ -59,7 +59,8 @@ sys.modules[_steps_spec.name] = live_steps  # its dataclass looks its module up 
 _steps_spec.loader.exec_module(live_steps)
 
 KINDS = ("turnDone", "approval", "outside", "input", "task")
-TOPIC = "com.charlesmcdowell.dispatch"
+# [omni] Omni's fork: the Omni iPhone app's bundle ID (HERMES_HQ_PUSH_TOPIC overrides it).
+TOPIC = os.getenv("HERMES_HQ_PUSH_TOPIC") or "co.omniaiagency.hq"
 APPROVAL_CATEGORY = "DISPATCH_APPROVAL"
 CHOICES = ("once", "deny")
 # Notification Center order, as the app's local alerts: what needs an answer first.
@@ -76,7 +77,7 @@ OUTSIDE_LABELS = {
     "feishu": "Feishu", "qqbot": "QQ", "yuanbao": "Yuanbao", "webhook": "Webhook", "api_server": "API",
 }
 # Sealed alerts: what shows if the phone can't open one, and the associated data both sides bind the box to.
-SEALED_ALERT = {"title": "Hermes HQ", "body": "New notification"}
+SEALED_ALERT = {"title": "Omni", "body": "New notification"}
 # Unchanged by the rename: the phone opens boxes bound to it (DispatchSeal.aad).
 SEAL_AAD = b"dispatch-push seal v1"
 SEALS = importlib.util.find_spec("cryptography") is not None
@@ -85,9 +86,40 @@ DEFAULT_RELAY_URL = "https://push.getdispatchapp.com"
 
 
 def env(name: str) -> str | None:
-    """A setting: HERMES_HQ_<name>, or the DISPATCH_<name> it was called before 0.5, so an existing setup keeps working."""
+    """A setting: HERMES_HQ_<name>, or the DISPATCH_<name> it was called before 0.5, so an existing setup keeps working.
+    [omni] A sender setting not in this process's environment is read from the Hermes .env file itself (checked on
+    each send, cached by mtime), so adding the APNs key later needs no gateway or dashboard restart."""
     value = os.getenv("HERMES_HQ_" + name)
-    return value if value is not None else os.getenv("DISPATCH_" + name)
+    if value is None:
+        value = os.getenv("DISPATCH_" + name)
+    if value is None and name in SENDER_ENV:
+        value = _dotenv().get("HERMES_HQ_" + name)
+    return value
+
+
+_dotenv_cache: dict = {"key": None, "values": {}}
+
+
+def _dotenv() -> dict:
+    try:
+        home = os.getenv("HERMES_HOME") or os.path.expanduser("~/.hermes")
+        path = Path(home) / ".env"
+        stat = path.stat()
+        key = (str(path), stat.st_mtime_ns, stat.st_size)
+        if _dotenv_cache["key"] != key:
+            values = {}
+            for line in path.read_text(errors="replace").splitlines():
+                line = line.strip()
+                if line.startswith("export "):
+                    line = line[7:].strip()
+                if not line.startswith("HERMES_HQ_") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                values[k.strip()] = v.strip().strip('"').strip("'")
+            _dotenv_cache.update(key=key, values=values)
+        return _dotenv_cache["values"]
+    except OSError:
+        return {}
 
 
 def data_dir() -> Path:
@@ -1084,6 +1116,9 @@ def _new_sender() -> DirectAPNs | Relay | None:
         path, key_id, team = (env(n) for n in ("APNS_KEY_PATH", "APNS_KEY_ID", "APNS_TEAM_ID"))
         if path and key_id and team:
             return DirectAPNs(path, key_id, team)
+        # [omni] The upstream public relay only holds the upstream app's key: without Omni's own key nothing is sent
+        # (and no device token leaves this computer), rather than posting to a relay that can't deliver.
+        return None
     if not SEALS:
         log.warning(f"{NAME} relay mode needs the cryptography package to seal alerts")
         return None
