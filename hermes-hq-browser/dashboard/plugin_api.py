@@ -168,8 +168,9 @@ def _profile_homes():
 
 def _standing_url(home: Path):
     try:
-        import yaml
-        config = yaml.safe_load((home / "config.yaml").read_text()) or {}
+        # fleet.read_config uses Hermes' own reader: a Hermes without PyYAML (ruamel only) made this return None for
+        # every bot, so no standing browser was ever listed.
+        config = fleet.read_config(home)
         url = str(((config.get("browser") or {}).get("cdp_url") or "")).strip()
     except Exception:  # noqa: BLE001
         return None
