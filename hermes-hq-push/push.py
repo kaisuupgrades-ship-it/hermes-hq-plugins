@@ -58,7 +58,7 @@ live_steps = importlib.util.module_from_spec(_steps_spec)
 sys.modules[_steps_spec.name] = live_steps  # its dataclass looks its module up there while it's made
 _steps_spec.loader.exec_module(live_steps)
 
-KINDS = ("turnDone", "approval", "outside", "input", "task")
+KINDS = ("turnDone", "approval", "outside", "input", "task", "sync")
 # [omni] Omni's fork: the Omni iPhone app's bundle ID (HERMES_HQ_PUSH_TOPIC overrides it).
 TOPIC = os.getenv("HERMES_HQ_PUSH_TOPIC") or "co.omniaiagency.hq"
 APPROVAL_CATEGORY = "DISPATCH_APPROVAL"
@@ -78,6 +78,8 @@ OUTSIDE_LABELS = {
 }
 # Sealed alerts: what shows if the phone can't open one, and the associated data both sides bind the box to.
 SEALED_ALERT = {"title": "Omni", "body": "New notification"}
+# [push-peek] APNs takes alert payloads up to 4096 bytes; the whole-text alert stays under this with room to spare.
+PEEK_PAYLOAD_MAX = 3900
 # Unchanged by the rename: the phone opens boxes bound to it (DispatchSeal.aad).
 SEAL_AAD = b"dispatch-push seal v1"
 SEALS = importlib.util.find_spec("cryptography") is not None
@@ -194,7 +196,7 @@ class Device:
     account: str = ""  # the app's opaque account tag, echoed in alerts so it knows which gateway sent them
 
     def wants(self, kind: str) -> bool:
-        if kind == "outside":  # opt-in: a registration from before 0.9 never asked for these
+        if kind in ("outside", "sync"):  # opt-in: a registration from before 0.9 (or [local-first]) never asked
             return self.kinds.get(kind) is True
         return self.kinds.get(kind, True) is not False
 
@@ -616,7 +618,7 @@ def status_body(root: Path, sender) -> dict:
     store = Store(root / "devices.db")
     return {"ok": True, "version": 6, "plugin": NAME, "pluginVersion": PLUGIN_VERSION,
             "delivery": type(sender).__name__ if sender else None,
-            "kinds": list(KINDS), "seal": SEALS, "replies": "watcher", "desktopThemes": True, "tileFit": True, "restartGuard": True, "perfLogs": True, "moments": True, "outside": True, "ownChats": True, "cronWorking": True, "passwordChats": True, "replyBack": True, "input": True, "sessionWorking": True, "quietStandIns": True, "desktopOpens": True, "askCards": True, "pagePreviews": True, "warmup": True, "desktopForward": True, "gatewayLogins": True, "namedSites": True, "deviceAccess": True, "serveWorking": True, "deviceAccessKinds": True, "deviceAccessHealthTypes": True, "liveSteps": True, "liveEnds": True, "liveQuick": True, "viewing": True, "viewingAll": True, "viewingWs": True, "shortTitles": True, "dashboardTile": True, "devices": len(store.devices()),
+            "kinds": list(KINDS), "seal": SEALS, "replies": "watcher", "desktopThemes": True, "tileFit": True, "restartGuard": True, "perfLogs": True, "moments": True, "outside": True, "ownChats": True, "cronWorking": True, "passwordChats": True, "replyBack": True, "input": True, "sessionWorking": True, "quietStandIns": True, "desktopOpens": True, "askCards": True, "pagePreviews": True, "warmup": True, "desktopForward": True, "gatewayLogins": True, "namedSites": True, "deviceAccess": True, "serveWorking": True, "deviceAccessKinds": True, "deviceAccessHealthTypes": True, "liveSteps": True, "liveEnds": True, "liveQuick": True, "viewing": True, "localFirst": True, "viewingAll": True, "viewingWs": True, "shortTitles": True, "dashboardTile": True, "devices": len(store.devices()),
             "health": Health(store.path).summary(), "predecessor": quiet_predecessor()}
 
 
@@ -673,15 +675,30 @@ class Push:
     to: str = ""       # only this device (a Device Access wake-up goes to the phone the request is for)
     skip: str = ""     # [read] every device but this one (the one the chat was read on)
     queued: float = 0.0  # when the Dispatcher took it (its clock): a reply alert too late to matter isn't retried
+    row: int = 0       # [push-peek] a reply alert's stored row (messages.id): the app draws the reply at once on a tap
+    card: bool = False  # [push-peek] the alert shows an alert card's words, not a stored reply: no text for the app
 
     def payload(self, previews: bool = True, account: str = "") -> dict:
         dispatch = {k: v for k, v in {
             "kind": self.kind, "session": self.session, "request": self.request,
             "sessionKey": self.session_key, "token": self.token, "profile": self.profile, "account": account,
         }.items() if v}
+        if self.kind == "sync":
+            # [local-first] A message that doesn't alert (a turn's later reply in a burst, a reply to another bot, a
+            # device with reply alerts off, a chat on a screen): a background push the app opens itself to keep the
+            # message on the phone. Its row only with previews on (the text is added sealed, in for_device).
+            if previews and self.row > 0:
+                dispatch["row"] = self.row
+            return {"aps": {"content-available": 1}, "dispatch": dispatch}
         if self.settled:
             # Background update: the app removes the delivered approval alert.
             return {"aps": {"content-available": 1}, "dispatch": {**dispatch, "settled": True}}
+        if self.kind == "turnDone" and previews:
+            # [push-peek] Which stored row the alert is for, so the app can show it in place before any read.
+            if self.card:
+                dispatch["card"] = 1
+            elif self.row > 0:
+                dispatch["row"] = self.row
         sender = self.sender or alert_copy.readable_profile(self.profile)
         if self.outside:
             sender = f"{sender} · {OUTSIDE_LABELS.get(self.outside, alert_copy.readable_profile(self.outside))}"
@@ -713,7 +730,26 @@ class Push:
         key = seal_key(device.seal)
         collapse = hmac.new(hashlib.sha256(b"dispatch-push collapse\n" + key).digest(), self.collapse_id.encode(),
                             hashlib.sha256).hexdigest()[:32]
-        return sealed(payload, key), collapse
+        # [local-first] A message's alert (or background push) also carries a fetch pass, sealed: the notification
+        # extension reads a reply too long for the payload in full with it (GET /fetch), within its 30 s.
+        stored_row = self.kind in ("turnDone", "sync") and device.previews and not self.card and self.row > 0
+        if stored_row and device.device_id:
+            try:
+                payload = {**payload, "dispatch": {**payload["dispatch"], "fetch": fetch_token(data_dir(), device.device_id)}}
+            except Exception as error:  # no pass: the phone keeps the preview, the app reads the rest when opened
+                log.info(f"{NAME} fetch pass skipped (%s)", type(error).__name__)
+        box = sealed(payload, key)
+        # [push-peek] Sealed only (nobody but the phone reads it): the reply's whole text, so a tap shows the reply as
+        # written before the app has asked the gateway for anything. Left out when the alert would pass Apple's size.
+        if self.kind in ("turnDone", "sync") and device.previews and not self.card and self.text.strip():
+            fuller = {**payload, "dispatch": {**payload["dispatch"], "text": self.text}}
+            box_full = sealed(fuller, key)
+            if len(json.dumps(box_full, separators=(",", ":")).encode()) <= PEEK_PAYLOAD_MAX:
+                box = box_full
+            elif stored_row:
+                # [local-first] Too long: the payload says so (and how long), and the extension fetches the rest.
+                box = sealed({**payload, "dispatch": {**payload["dispatch"], "long": len(self.text)}}, key)
+        return box, collapse
 
 
 # ---------------------------------------------------------------------------
@@ -1012,7 +1048,7 @@ class DirectAPNs:
         return DeliveryError(code, f"APNs {code} {reason or (stderr or '').strip()[:120]}".strip(), transient)
 
 
-PLUGIN_VERSION = "0.9.102"   # keep in step with plugin.yaml (test_tasks.py: test_the_reported_version_is_the_manifests)
+PLUGIN_VERSION = "0.9.103"   # keep in step with plugin.yaml (test_tasks.py: test_the_reported_version_is_the_manifests)
 
 
 class Relay:
@@ -1205,6 +1241,10 @@ _ENDINGS_SQL = f"""SELECT COALESCE(m.finish_reason, 'none'), COUNT(*) FROM messa
   WHERE m.id > ? AND m.id <= ? AND {_APP_REPLY} {{replay}} GROUP BY 1"""
 _OPEN_SQL = f"""SELECT m.id FROM messages m JOIN sessions s ON s.id = m.session_id
   WHERE m.id > ? AND m.id <= ? AND m.finish_reason IS NULL AND {_APP_REPLY} {{replay}}"""
+# [local-first] A turn's words on its way (an assistant row that goes on to call tools): kept on the phone quietly.
+_STEPS_SQL = f"""SELECT m.id, m.session_id, m.content, s.source FROM messages m JOIN sessions s ON s.id = m.session_id
+  WHERE m.id > ? AND m.id <= ? AND m.finish_reason = 'tool_calls' AND {_APP_REPLY} {{replay}}
+  ORDER BY m.id"""
 
 
 def reply_history_filter(db: sqlite3.Connection, cutoff: float) -> tuple[str, tuple]:
@@ -1511,6 +1551,8 @@ class ReplyWatcher:
 
     RECHECK_S = 600.0
     RECHECK_MAX = 256
+    # [local-first] A chat's words on the way go to the phone at most this often (iOS rations background pushes).
+    STEP_GAP_S = 45.0
 
     def __init__(self, root: Path, submit: Callable[[Push], None], sender: Callable[[str], str] = profile_sender,
                  health: Health | None = None, clock: Callable[[], float] = time.monotonic,
@@ -1521,6 +1563,7 @@ class ReplyWatcher:
         self.turn_ended = turn_ended
         self.seen: dict[Path, int] = {}
         self.open: dict[Path, dict[int, float]] = {}
+        self.stepped: dict[tuple, float] = {}   # [local-first] (profile, session) -> when its last step went
 
     def databases(self) -> list[tuple[str, Path]]:
         found = [("default", self.root / "state.db")]
@@ -1542,7 +1585,7 @@ class ReplyWatcher:
                         self.seen[path] = newest
                         continue
                     since = self.seen[path]
-                    rows, endings, unended = [], [], []
+                    rows, endings, unended, steps = [], [], [], []
                     rooms: set[str] = set()
                     replay, replay_params = reply_history_filter(db, time.time() - self.RECHECK_S - 60.0)
                     if newest > since:
@@ -1550,6 +1593,10 @@ class ReplyWatcher:
                         rows = db.execute(_REPLIES_SQL.format(replay=replay), params).fetchall()
                         endings = db.execute(_ENDINGS_SQL.format(replay=replay), params).fetchall()
                         unended = [row[0] for row in db.execute(_OPEN_SQL.format(replay=replay), params)]
+                        try:
+                            steps = db.execute(_STEPS_SQL.format(replay=replay), params).fetchall()
+                        except sqlite3.Error:
+                            steps = []
                     if pending:
                         marks = ",".join("?" * len(pending))
                         rows += db.execute(f"SELECT m.id, m.session_id, m.content, s.source FROM messages m"
@@ -1590,18 +1637,38 @@ class ReplyWatcher:
                         self.turn_ended(profile, session)
                     except Exception:
                         log.debug(f"{NAME} live end skipped", exc_info=True)
-            last: dict[str, tuple[str, str]] = {}
+            last: dict[str, tuple[str, str, int, bool]] = {}
+            quiet: dict[str, tuple[str, str, int]] = {}   # [local-first] no alert, still kept on the phone
             for row_id, session, content, source in sorted(rows):
                 card = cards.get(row_id, "")
                 if not card and (silent_reply(content) or (session in rooms and room_pass(content))):
                     continue
                 if row_id in to_bots:
-                    continue  # for another bot: nothing new for the owner (a reply to them in the same burst alerts)
-                last[session] = (card or without_closing_marker(str(content)), source)  # a burst: its last reply
-            for session, (content, source) in last.items():
+                    # for another bot: nothing new for the owner (a reply to them in the same burst alerts)
+                    quiet[session] = (without_closing_marker(str(content)), source, int(row_id or 0))
+                    continue
+                # a burst: its last reply
+                last[session] = (card or without_closing_marker(str(content)), source, int(row_id or 0), bool(card))
+            for row_id, session, content, source in sorted(steps):
+                if session in quiet or silent_reply(content) or says_nothing(content):
+                    continue
+                if now - self.stepped.get((profile, session), -1e9) < self.STEP_GAP_S:
+                    continue
+                quiet[session] = (str(content), source, int(row_id or 0))
+            for session, (content, source, row_id, is_card) in last.items():
                 self.submit(Push("turnDone", session=session, profile=profile, sender=self.sender(profile),
-                                 text=str(content)[:4000], outside=source if source in OUTSIDE_LABELS else ""))
+                                 text=str(content)[:4000], outside=source if source in OUTSIDE_LABELS else "",
+                                 row=row_id, card=is_card))
                 sent += 1
+            for session, (content, source, row_id) in quiet.items():
+                if session in last or row_id <= 0:
+                    continue  # the alert covers the chat: its app reads the rest on open
+                self.stepped[(profile, session)] = now
+                self.submit(Push("sync", session=session, profile=profile, sender=self.sender(profile),
+                                 text=str(content)[:4000], outside=source if source in OUTSIDE_LABELS else "",
+                                 row=row_id, settled=True))
+            if len(self.stepped) > 512:
+                self.stepped = {k: at for k, at in self.stepped.items() if now - at < self.STEP_GAP_S}
         return sent
 
     def run(self, interval: float = 4.0, stop: threading.Event | None = None) -> None:
@@ -1681,8 +1748,10 @@ class Dispatcher:
             # Goal and auto-continue loops end several turns back to back: one alert per burst.
             with self._lock:
                 if now - self.last_turn.get(push.session, -1e9) < self.debounce_s:
-                    return
-                self.last_turn[push.session] = now
+                    # [local-first] One alert per burst, but the burst's later reply still reaches the phone quietly.
+                    push = as_sync(push)
+                else:
+                    self.last_turn[push.session] = now
                 if len(self.last_turn) > 64:  # only sessions still inside their burst window matter
                     self.last_turn = {s: at for s, at in self.last_turn.items() if now - at < self.debounce_s}
         push.queued = push.queued or now
@@ -1714,9 +1783,24 @@ class Dispatcher:
             # [viewing] The reply is on a screen in front of its person now: no device buzzes for it. Only replies:
             # an approval, a question or a task still alerts everywhere, because a bot is waiting on it.
             self.health.record("quiet:viewing", "A reply was already on screen on one of your devices, so no alert was sent")
-            return 0
+            # [local-first] Still kept on every phone that asked for messages, quietly (the one reading it has it).
+            return self.deliver(as_sync(push), attempt, only) if push.row > 0 and not push.card else 0
         sent = 0
+        # [local-first] A quiet message skips the device it is on screen on (that one has it live).
+        viewers = self.viewers(push) if push.kind == "sync" else set()
         for device in self.store.devices():
+            if push.kind == "sync" and device.device_id in viewers:
+                continue
+            if (push.kind == "turnDone" and not push.card and push.row > 0 and not device.wants("turnDone")
+                    and device.wants("sync")):
+                # [local-first] Reply alerts off on this phone: the reply still reaches it, without a sound.
+                if (device.topic == TOPIC and device.profile in ("*", push.profile)
+                        and not (push.outside and not device.wants("outside"))
+                        and not (only and device.device_id != only) and not (push.to and device.device_id != push.to)
+                        and not (push.skip and device.device_id == push.skip)
+                        and not (isinstance(sender, Relay) and not device.seal)):
+                    sent += self._send(sender, device, as_sync(push), attempt)
+                continue
             if (device.topic != TOPIC or device.profile not in ("*", push.profile)
                     or not device.wants(push.kind) or (push.outside and not device.wants("outside"))
                     or (only and device.device_id != only) or (push.to and device.device_id != push.to)
@@ -1732,6 +1816,26 @@ class Dispatcher:
             except Exception as error:
                 log.info(f"{NAME} alerted mark failed (%s)", type(error).__name__)
         return sent
+
+    def viewers(self, push: Push) -> set:
+        """[local-first] The devices showing this push's chat now (or every chat of its bot, a desktop's '*')."""
+        if not push.session:
+            return set()
+        try:
+            rows = self.store.viewed(time.time())
+            if not rows:
+                return set()
+            ancestors: frozenset = frozenset()
+            if any(row[2] == push.profile and row[1] not in ("*", push.session) for row in rows):
+                if self.lineage is None:
+                    self.lineage = Lineage()
+                _, ancestors = self.lineage.info(push.profile, push.session)
+            return {row[0] for row in rows
+                    if (row[1] == "*" and row[2] in ("*", push.profile))
+                    or (row[2] == push.profile and (row[1] == push.session or row[1] in ancestors))}
+        except Exception as error:
+            log.info(f"{NAME} viewers check failed (%s)", type(error).__name__)
+            return set()
 
     def being_read(self, push: Push) -> bool:
         """A device reports this reply's chat (or desktop-wide '*' presence) as active on screen now. The chat may have
@@ -2111,3 +2215,185 @@ class LiveFeed:
         if len(kept) != len(self.retries):
             self.retries = kept
             heapq.heapify(self.retries)
+
+
+
+# ---------------------------------------------------------------------------
+# [local-first] Every message on the phone as it is written, like a messaging app (app 1.0.9 build 131+).
+# ---------------------------------------------------------------------------
+# A reply alert carries its whole reply (sealed) when it fits, else `long` and a fetch pass: the notification
+# extension reads the reply in full (GET /fetch, the pass as its bearer) inside its 30 s and keeps it on the phone.
+# A message that doesn't alert goes as a quiet background push (kind "sync", opt-in). Opening the app, one call
+# (GET /sync) brings every message and chat change since the phone's cursor, across every bot.
+
+FETCH_TTL_S = 24 * 3600          # a pass lives as long as the phone keeps an alert's reply (PushReplyInbox.lifetime)
+FETCH_PREFIX = "hqpf1"
+FETCH_ROUTE = "/api/plugins/hermes-hq-push/fetch"
+FETCH_PROVIDER = "hq-push-fetch"
+FETCH_SCOPE = "hq-push:fetch"
+SYNC_ROWS_MAX = 200
+SYNC_BYTES_MAX = 400_000
+SYNC_TEXT_MAX = 16_000
+_PROFILE_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+_SESSION_ID = re.compile(r"[A-Za-z0-9_.:@-]{1,200}")
+
+
+def as_sync(push: Push) -> Push:
+    """The quiet copy of a reply alert: the same message, as a background push the phone keeps without a sound."""
+    return Push("sync", session=push.session, profile=push.profile, sender=push.sender, text=push.text,
+                outside=push.outside, to=push.to, skip=push.skip, queued=push.queued, row=push.row, settled=True)
+
+
+def _fetch_key(root: Path) -> bytes:
+    return hmac.new(_secret(root), b"hermes-hq-push fetch pass v1", hashlib.sha256).digest()
+
+
+def fetch_token(root: Path, device_id: str, now: float | None = None, ttl: float = FETCH_TTL_S) -> str:
+    """A pass for one device to read its own alerts' rows until it expires. Only ever sent sealed to that device."""
+    check_device_id(device_id)
+    exp = int((time.time() if now is None else now) + ttl)
+    sig = hmac.new(_fetch_key(root), f"{device_id}\n{exp}".encode(), hashlib.sha256).hexdigest()[:40]
+    return f"{FETCH_PREFIX}.{device_id}.{exp}.{sig}"
+
+
+def fetch_token_device(root: Path, token: str, now: float | None = None) -> str | None:
+    """The device a valid, unexpired pass is for; None for anything else (never raises)."""
+    try:
+        prefix, device_id, exp, sig = str(token or "").split(".")
+        if prefix != FETCH_PREFIX or not re.fullmatch(r"[A-Za-z0-9-]{8,64}", device_id) or not exp.isdigit():
+            return None
+        if int(exp) <= (time.time() if now is None else now):
+            return None
+        want = hmac.new(_fetch_key(root), f"{device_id}\n{exp}".encode(), hashlib.sha256).hexdigest()[:40]
+        return device_id if hmac.compare_digest(want, sig) else None
+    except Exception:
+        return None
+
+
+def profile_db(hermes_root: Path, profile: str) -> Path | None:
+    if profile in ("", "default"):
+        return Path(hermes_root) / "state.db"
+    if not _PROFILE_NAME.fullmatch(profile) or profile in (".", ".."):
+        return None
+    return Path(hermes_root) / "profiles" / profile / "state.db"
+
+
+def _row_text(content) -> str:
+    text = without_closing_marker(str(content or "")).strip()
+    return text[:SYNC_TEXT_MAX]
+
+
+def fetch_body(root: Path, hermes_root: Path, device_id: str, profile: str, session: str, row: int) -> dict:
+    """GET /fetch: one stored reply of one of this device's chats, sealed with the device's own key."""
+    device = Store(root / "devices.db").get(device_id)
+    if device is None or not device.seal or not device.previews:
+        raise RouteError(403, "This device can't read messages here.")
+    if device.profile not in ("*", profile) or not _SESSION_ID.fullmatch(session or "") or not isinstance(row, int) or row <= 0:
+        raise RouteError(400, "Invalid message.")
+    path = profile_db(hermes_root, profile)
+    if path is None or not path.is_file():
+        raise RouteError(404, "No such message.")
+    with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)) as db:
+        found = db.execute(f"SELECT m.id, m.session_id, m.content, m.timestamp, m.finish_reason FROM messages m"
+                           f" JOIN sessions s ON s.id = m.session_id WHERE m.id = ? AND m.session_id = ? AND {_APP_REPLY}",
+                           (row, session)).fetchone()
+    if found is None or silent_reply(found[2]):
+        raise RouteError(404, "No such message.")
+    rows = [{"row": int(found[0]), "session": found[1], "profile": profile, "text": _row_text(found[2]),
+             "at": found[3] if isinstance(found[3], (int, float)) else None, "final": found[4] == "stop"}]
+    return {"ok": True, "seal": seal_box({"rows": rows}, seal_key(device.seal))}
+
+
+def sync_cursor_decode(cursor: str) -> dict | None:
+    """The marks a cursor names ({profile: last row id}); None for no cursor or one this server didn't make."""
+    if not cursor:
+        return None
+    try:
+        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
+        body = json.loads(raw)
+        marks = body.get("m") if isinstance(body, dict) and body.get("v") == 1 else None
+        if not isinstance(marks, dict):
+            return None
+        return {p: int(v) for p, v in marks.items()
+                if isinstance(p, str) and _PROFILE_NAME.fullmatch(p) and isinstance(v, int) and v >= 0}
+    except Exception:
+        return None
+
+
+def sync_cursor_encode(marks: dict) -> str:
+    raw = json.dumps({"v": 1, "m": marks}, separators=(",", ":"), sort_keys=True).encode()
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+_SYNC_SQL = f"""SELECT m.id, m.session_id, m.content, m.timestamp, m.finish_reason FROM messages m
+  JOIN sessions s ON s.id = m.session_id
+  WHERE m.id > ? AND m.id <= ? AND (m.finish_reason IN ('stop', 'tool_calls')) AND {_APP_REPLY} {{replay}}
+  ORDER BY m.id LIMIT ?"""
+
+
+def sync_body(hermes_root: Path, cursor: str = "", limit: int = SYNC_ROWS_MAX) -> dict:
+    """GET /sync: every bot's new messages and the chats they changed since `cursor`, oldest first, in one answer.
+    No cursor (or one from another server): nothing old, just a cursor at now. `more`: ask again with the new cursor."""
+    limit = max(1, min(int(limit or SYNC_ROWS_MAX), SYNC_ROWS_MAX))
+    marks = sync_cursor_decode(cursor)
+    fresh = marks is None
+    marks = dict(marks or {})
+    watcher = ReplyWatcher(hermes_root, submit=lambda _push: None)
+    messages: list[dict] = []
+    touched: dict[tuple, dict] = {}
+    budget, more = SYNC_BYTES_MAX, False
+    for profile, path in watcher.databases():
+        try:
+            with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)) as db:
+                newest = db.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0]
+                since = marks.get(profile)
+                if fresh or since is None or since > newest:
+                    marks[profile] = newest   # a new bot, or a database that started over: from now on
+                    continue
+                if newest <= since or more:
+                    continue
+                room = limit - len(messages)
+                if room <= 0:
+                    more = True
+                    continue
+                replay, replay_params = reply_history_filter(db, 0.0)
+                rows = db.execute(_SYNC_SQL.format(replay=replay), (since, newest, *replay_params, room + 1)).fetchall()
+                last = since
+                for index, (row_id, session, content, at, finish) in enumerate(rows):
+                    if index >= room or budget <= 0:
+                        more = True
+                        break
+                    last = int(row_id)
+                    if silent_reply(content) or says_nothing(content):
+                        continue
+                    text = _row_text(content)
+                    if not text:
+                        continue
+                    budget -= len(text.encode()) + 160
+                    messages.append({"profile": profile, "session": session, "row": int(row_id), "text": text,
+                                     "at": at if isinstance(at, (int, float)) else None, "final": finish == "stop"})
+                    seen = touched.setdefault((profile, session), {"last_active": None, "row": 0})
+                    seen["row"] = max(seen["row"], int(row_id))
+                    if isinstance(at, (int, float)):
+                        seen["last_active"] = max(seen["last_active"] or 0, at)
+                marks[profile] = last if more else newest
+                sessions = sorted({s for (p, s) in touched if p == profile})
+                for start in range(0, len(sessions), 200):
+                    chunk = sessions[start:start + 200]
+                    names = {row[1] for row in db.execute("PRAGMA table_info(sessions)")}
+                    cols = [c for c in ("title", "last_read_at", "message_count", "source") if c in names]
+                    for found in db.execute(f"SELECT id, {', '.join(cols) or 'NULL'} FROM sessions WHERE id IN"
+                                            f" ({','.join('?' * len(chunk))})", chunk):
+                        info = dict(zip(cols, found[1:]))
+                        seen = touched[(profile, found[0])]
+                        seen.update({k: info.get(k) for k in cols})
+        except sqlite3.Error:
+            continue   # busy or not a Hermes database yet: its mark stays, the next call reads it
+    chats = []
+    for (profile, session), seen in touched.items():
+        active, read_at = seen.get("last_active"), seen.get("last_read_at")
+        chats.append({"profile": profile, "session": session, "row": seen["row"], "title": seen.get("title"),
+                      "last_active": active, "message_count": seen.get("message_count"),
+                      "unread": bool(isinstance(read_at, (int, float)) and isinstance(active, (int, float)) and active > read_at)})
+    return {"ok": True, "cursor": sync_cursor_encode(marks), "fresh": fresh, "more": more,
+            "messages": messages, "sessions": chats}

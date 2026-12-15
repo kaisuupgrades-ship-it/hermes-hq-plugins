@@ -1,5 +1,5 @@
 name: hermes-hq-push
-version: "0.9.102"
+version: "0.9.103"
 label: "Omni App Connector"
 manifest_version: 2
 kind: standalone

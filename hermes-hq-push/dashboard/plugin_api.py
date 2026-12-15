@@ -1502,3 +1502,112 @@ def grok_live_session(profile: str = ""):
         return grok_live.mint_session(profile)
     except grok_live.GrokLiveError as error:
         return JSONResponse(status_code=error.status_code, content={"ok": False, "detail": error.detail})
+
+
+
+# ---------------------------------------------------------------------------
+# [local-first] (`localFirst` in status): GET /sync brings the phone every new message across every bot in one call;
+# GET /fetch lets the notification extension read one alert's reply in full with the pass the alert carried.
+# ---------------------------------------------------------------------------
+
+def _hermes_root_dir() -> Path:
+    from hermes_constants import get_default_hermes_root
+    return Path(get_default_hermes_root())
+
+
+class SyncIn(BaseModel):
+    cursor: StrictStr = Field(default="", max_length=4096)
+    limit: int = Field(default=200, ge=1, le=200)
+
+
+@router.post("/sync")
+def sync_messages_post(body: SyncIn, request: Request):
+    """The app's form of GET /sync: the cursor in the body."""
+    return sync_messages(request, body.cursor, body.limit)
+
+
+@router.get("/sync")
+def sync_messages(request: Request, cursor: str = "", limit: int = push.SYNC_ROWS_MAX):
+    """The owner's new messages and changed chats since `cursor` (push.sync_body). Read-only, in the worker pool."""
+    try:
+        _pr_owner(request)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(403, "owner_only") from None
+    if len(cursor) > 4096:
+        raise HTTPException(400, "Invalid cursor.")
+    try:
+        return push.sync_body(_hermes_root_dir(), cursor, limit)
+    except Exception as error:
+        raise HTTPException(503, f"couldn't read the messages: {type(error).__name__}") from None
+
+
+@router.get("/fetch")
+def fetch_message(request: Request, profile: str = "", session: str = "", row: int = 0):
+    """One stored reply, sealed with the asking device's key. Only a fetch pass opens this path (token seam)."""
+    principal = getattr(request.state, "token_principal", None)
+    if (principal is None or getattr(principal, "provider", "") != push.FETCH_PROVIDER
+            or push.FETCH_SCOPE not in tuple(getattr(principal, "scopes", ()) or ())):
+        raise HTTPException(401, "Unauthorized")
+    device_id = str(getattr(principal, "principal", "")).removeprefix("hq-push-device:")
+    try:
+        return push.fetch_body(push.data_dir(), _hermes_root_dir(), device_id, profile or "default", session, row)
+    except push.RouteError as error:
+        raise HTTPException(error.status_code, error.detail) from None
+    except Exception as error:
+        raise HTTPException(503, f"couldn't read the message: {type(error).__name__}") from None
+
+
+def _register_fetch_pass() -> str:
+    """The fetch pass as a bearer the dashboard's token seam accepts on /fetch alone (a non-interactive provider:
+    never offered as a sign-in, never a session). Returns what happened, for the log."""
+    try:
+        from hermes_cli.dashboard_auth import DashboardAuthProvider, TokenPrincipal
+        from hermes_cli.dashboard_auth.registry import get_provider, register_provider
+        from hermes_cli.dashboard_auth.token_auth import register_token_route
+    except Exception as error:
+        return f"no token seam ({type(error).__name__})"
+
+    class FetchPassProvider(DashboardAuthProvider):
+        name = push.FETCH_PROVIDER
+        display_name = "Omni phone message fetch (device pass)"
+        supports_token = True
+        supports_session = False
+
+        def verify_token(self, *, token: str):
+            if not str(token or "").startswith(push.FETCH_PREFIX + "."):
+                return None
+            device_id = push.fetch_token_device(push.data_dir(), token)
+            if device_id is None:
+                return None
+            return TokenPrincipal(principal=f"hq-push-device:{device_id}", provider=self.name, scopes=(push.FETCH_SCOPE,))
+
+        def start_login(self, *, redirect_uri: str):
+            raise NotImplementedError("a device pass has no login")
+
+        def complete_login(self, *, code: str, state: str, code_verifier: str, redirect_uri: str):
+            raise NotImplementedError("a device pass has no login")
+
+        def verify_session(self, *, access_token: str):
+            return None
+
+        def refresh_session(self, *, refresh_token: str):
+            raise NotImplementedError("a device pass has no session")
+
+        def revoke_session(self, *, refresh_token: str) -> None:
+            return None
+
+    try:
+        if get_provider(push.FETCH_PROVIDER) is None:
+            register_provider(FetchPassProvider())
+        register_token_route(push.FETCH_ROUTE)
+        return "registered"
+    except Exception as error:
+        return f"not registered ({type(error).__name__})"
+
+
+try:
+    push.log.info("hermes-hq-push: fetch pass %s", _register_fetch_pass())
+except Exception:
+    pass
