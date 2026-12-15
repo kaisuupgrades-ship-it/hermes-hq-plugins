@@ -67,7 +67,7 @@ def alerts_for(tmp_path, rows):
     watcher.poll()
     chat_db(path, rows)
     watcher.poll()
-    return [a.text for a in sent]
+    return [a.text for a in sent if a.kind == "turnDone"]   # [local-first] quiet "sync" pushes are no alert
 
 
 RUNNER = ("[IMPORTANT: Background process proc_1 completed (exit code 0).\nCommand: python3 /x/tools/bot_mode_dm.py"
